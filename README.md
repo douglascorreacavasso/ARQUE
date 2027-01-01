@@ -29,3 +29,21 @@ Arquivo ZIP candidato original verificado por SHA256; seleção não destrutiva 
 ## Publicação e dependências
 
 Esta seleção preserva apenas fontes textuais próprias revisadas, testes e fixtures sintéticas identificadas. Exclui executáveis, imagens, dados privados, capturas, provas locais, backups e fornecedores com aprovação pública pendente. Não equivale ao pacote executável completo; executar apenas em ambiente de desenvolvimento auditado. Nenhuma nova suíte foi executada nesta triagem.
+
+## R03 — diversidade da evidência estrutural e revisão consistente
+Par de grafos não conta como outro exemplo apenas por renomear IDs, mudar a ordem
+dos registros ou trocar a orientação fonte/destino do par. A assinatura estrutural
+local refina papéis e vizinhança dirigida/tipada; igualdade indica que o exemplo não
+é distinguível o bastante para ser contado independentemente. Trata-se de filtro
+conservador, não de isomorfismo completo nem autenticidade externa de evidência.
+A comparação original e o formato de recibos válidos permanecem. Provas históricas
+não são removidas: candidatas que não passam a nova validação ficam fora da lista
+reutilizável, até obter evidência distinta em nova revisão. O tradutor também
+reexecuta a prova e recusa candidato incompatível.
+
+A exportação usa uma única transação de leitura para versões, hipótese, histórico e
+prova, e revalida após seleção do destino. Isso não impede refutação futura nem
+autoriza transferência automática. Importação JSON usa parser com chaves únicas.
+Teste: `python -m unittest discover -s tests -q` com Qt offscreen; smoke adicional
+`PYTHONPATH=. python tests/smoke_diversity_r03.py`. O diagnóstico opcional FOTRIZ
+não é redistribuído e permanece fora da homologação pública.

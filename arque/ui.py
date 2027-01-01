@@ -7,6 +7,7 @@ from .core import Store,ConceptError
 from .fixtures import demo,conversion_cases,analogy_cases
 from .bridge import diagnostic
 from .translator_ui import TranslatorPanel
+from .translator import parse_json
 ROOT=Path(__file__).resolve().parents[1]
 STATUS={'candidate_analogy':'Analogia candidata','candidate_conversion':'Conv. candidata','supported_on_cases':'Prova nos casos','conflicting_evidence':'Evidência conflitante','pending':'Pendente','refuted':'Refutado','reject':'Incompatível','unknown':'Indeterminado'}
 def localized(value):return STATUS.get(value,value)
@@ -144,13 +145,13 @@ class App(QWidget):
         if path:
             p=Path(path)
             if p.stat().st_size>65536:raise ConceptError('Arquivo excede 64 KiB')
-            key=self.store.add(json.loads(p.read_text(encoding='utf-8-sig')));self.show_view(0);self.status.setText(f'Conceito {key[0]} v{key[1]} registrado')
+            key=self.store.add(parse_json(p.read_text(encoding='utf-8-sig')));self.show_view(0);self.status.setText(f'Conceito {key[0]} v{key[1]} registrado')
     def propose(self):
         if not self.left.currentData() or not self.right.currentData():raise ConceptError('Selecione dois conceitos')
         key=self.store.propose(self.left.currentData(),self.right.currentData());claim=self.store.hypothesis(key)['claim']
         if claim['status']=='unknown' and 'ambíguos' in claim['reason']:
             raw,ok=QInputDialog.getMultiLineText(self,'Mapeamento explícito','JSON: nó fonte → nó destino')
-            if ok:key=self.store.propose(self.left.currentData(),self.right.currentData(),json.loads(raw));claim=self.store.hypothesis(key)['claim']
+            if ok:key=self.store.propose(self.left.currentData(),self.right.currentData(),parse_json(raw));claim=self.store.hypothesis(key)['claim']
         self.selected=key;self.details.setPlainText(json.dumps(claim,ensure_ascii=False,indent=2));self.status.setText(claim['status']+': '+claim['reason'])
     def invariants(self):
         self.propose();self.details.setPlainText(json.dumps(self.store.hypothesis(self.selected),ensure_ascii=False,indent=2))
@@ -183,7 +184,7 @@ class App(QWidget):
         else:
             raw,ok=QInputDialog.getMultiLineText(self,'Exemplos independentes','JSON: lista de casos e valores esperados')
             if not ok:return
-            cases=json.loads(raw)
+            cases=parse_json(raw)
         receipt=self.store.validate(key,cases);self.selected=key;self.show_view(1);self.display_claim();self.status.setText(localized(receipt['status'])+' · '+str(len(receipt['cases']))+' exemplos')
     def refute(self):
         key=self.selected_key();reason,ok=QInputDialog.getText(self,'Refutação manual','Motivo / contraexemplo')
@@ -193,13 +194,16 @@ class App(QWidget):
         for key,h,ev in self.store.list_hypotheses():
             name=h['left'][0]+' → '+h['right'][0]
             if ev and self.store.status(key)=='supported_on_cases' and q in name.casefold():
+                try:self.store.export(key)
+                except ConceptError:continue
                 self.rows.append(key);self.append_row([name,localized(h['claim']['status']),'Prova nos casos','candidato revisável'])
         if self.rows:self.table.selectRow(0)
     def show_source(self):
         key=self.selected_key();h=self.store.hypothesis(key);self.detail.setPlainText(json.dumps([self.store.get(h['left']),self.store.get(h['right'])],ensure_ascii=False,indent=2))
     def export(self):
-        key=self.selected_key();obj=self.store.export(key);path,_=QFileDialog.getSaveFileName(self,'Exportar candidato ARQUÉ','arque-mapping.json','JSON (*.json)')
+        key=self.selected_key();path,_=QFileDialog.getSaveFileName(self,'Exportar candidato ARQUÉ','arque-mapping.json','JSON (*.json)')
         if path:
+            obj=self.store.export(key)
             with Path(path).open('x',encoding='utf-8') as f:json.dump(obj,f,ensure_ascii=False,indent=2)
             self.status.setText('Exportado para revisão · '+obj['sha256'][:16])
 def launch(path,demo_mode=False):

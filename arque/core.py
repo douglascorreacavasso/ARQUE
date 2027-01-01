@@ -46,6 +46,23 @@ def normalize_graph(g):
         if (a,b,t) in seen:raise ConceptError('Aresta duplicada')
         seen.add((a,b,t));ee.append({'source':a,'target':b,'type':t})
     return {'nodes':sorted(nn,key=lambda n:n['id']),'edges':sorted(ee,key=lambda e:(e['source'],e['target'],e['type']))}
+def graph_structure_signature(raw):
+    """Conservative label-invariant signature: equality means not distinct enough.
+    This is WL-style typed directional refinement, not a complete isomorphism
+    solver. Graphs that cannot be distinguished are withheld as new evidence.
+    """
+    g=normalize_graph(raw);roles={n["id"]:n["role"] for n in g["nodes"]}
+    incoming={k:[] for k in roles};outgoing={k:[] for k in roles}
+    for e in g["edges"]:
+        outgoing[e["source"]].append((e["type"],e["target"]))
+        incoming[e["target"]].append((e["type"],e["source"]))
+    colors={k:digest(["role",r]) for k,r in roles.items()}
+    for _ in roles:
+        colors={k:digest([colors[k],sorted((t,colors[v]) for t,v in incoming[k]),sorted((t,colors[v]) for t,v in outgoing[k])]) for k in roles}
+    edge_colors=sorted((colors[e["source"]],colors[e["target"]],e["type"]) for e in g["edges"])
+    return digest([sorted(colors.values()),edge_colors])
+def graph_pair_signature(a,b):
+    return digest(sorted([graph_structure_signature(a),graph_structure_signature(b)]))
 def concept(raw):
     required={'id','domain','definition','kind','meaning','conditions','source','representation'}
     if not isinstance(raw,dict) or set(raw)!=required:raise ConceptError('campos do conceito incompatíveis')
@@ -122,6 +139,7 @@ def evaluate(left,right,claim,cases):
     if claim!=expected or claim['status'] not in ('candidate_conversion','candidate_analogy'):raise ConceptError('hipótese não admissível ou adulterada')
     if not isinstance(cases,list) or not 3<=len(cases)<=MAX_EXAMPLES:raise ConceptError('3–64 exemplos independentes necessários')
     seen=set();out=[];pos=neg=0
+    original_pair=graph_pair_signature(a["representation"],b["representation"]) if claim["status"]=="candidate_analogy" else None
     for row in cases:
         if not isinstance(row,dict) or type(row.get('expected')) is not str:raise ConceptError('contraexemplo inválido')
         row_sha=digest(row)
@@ -147,9 +165,9 @@ def evaluate(left,right,claim,cases):
             elif row['expected']=='reject':neg+=1
             # Source/target topology and roles must vary from original claim for independent analogue.
             ga=normalize_graph(row['left']);gb=normalize_graph(row['right'])
-            if (ga,gb)==(a['representation'],b['representation']):raise ConceptError('não repetir o par de proposta')
-            identity=digest([ga,gb])
-            if identity in seen:raise ConceptError('par de grafos repetido')
+            identity=graph_pair_signature(ga,gb)
+            if identity==original_pair:raise ConceptError("Não repetir a estrutura da proposta, mesmo renomeada ou invertida")
+            if identity in seen:raise ConceptError("Estrutura de par de grafos repetida ou indistinguível")
             seen.add(identity)
             result=graph_compare(ga,gb,row.get('mapping'))['status'];passed=result==row['expected']
         out.append({'case_sha256':row_sha,'expected':row['expected'],'actual':result,'pass':passed})
@@ -181,12 +199,15 @@ class Store:
             v=1 if not last else last['version']+1
             db.execute('INSERT INTO concepts VALUES(?,?,?,?)',(c['id'],v,canon(c),h))
         return c['id'],v
-    def get(self,key):
-        with closing(self._db()) as db:r=db.execute('SELECT * FROM concepts WHERE id=? AND version=?',key).fetchone()
+    @staticmethod
+    def _read_concept(db,key):
+        r=db.execute('SELECT * FROM concepts WHERE id=? AND version=?',key).fetchone()
         if not r:raise ConceptError('conceito versão não encontrado')
         c=json.loads(r['body'])
-        if digest(c)!=r['sha']:raise ConceptError('conceito adulterado')
+        if digest(c)!=r['sha'] or c.get("id")!=r["id"] or concept(c)!=c:raise ConceptError('conceito adulterado')
         return c
+    def get(self,key):
+        with closing(self._db()) as db:return self._read_concept(db,key)
     def all(self):
         with closing(self._db()) as db:return [{'id':r['id'],'version':r['version'],'sha':r['sha'],'body':json.loads(r['body'])} for r in db.execute('SELECT * FROM concepts ORDER BY id,version')]
     def propose(self,left,right,mapping=None):
@@ -196,12 +217,15 @@ class Store:
         with closing(self._db()) as db,db:
             db.execute('INSERT OR IGNORE INTO hypotheses VALUES(?,?,?,?,?,?,?)',(key,*left,*right,canon(body),digest(body)))
         return key
-    def hypothesis(self,key):
-        with closing(self._db()) as db:r=db.execute('SELECT * FROM hypotheses WHERE id=?',(key,)).fetchone()
+    @staticmethod
+    def _read_hypothesis(db,key):
+        r=db.execute('SELECT * FROM hypotheses WHERE id=?',(key,)).fetchone()
         if not r:raise HypothesisNotFound('hipótese não encontrada')
         body=json.loads(r['claim'])
-        if digest(body)!=r['sha']:raise ConceptError('hipótese adulterada')
+        if digest(body)!=r['sha'] or digest(body)[:32]!=key or body.get("left")!=[r["left_id"],r["left_version"]] or body.get("right")!=[r["right_id"],r["right_version"]]:raise ConceptError('hipótese adulterada')
         return body
+    def hypothesis(self,key):
+        with closing(self._db()) as db:return self._read_hypothesis(db,key)
     def validate(self,key,cases):
         h=self.hypothesis(key);proof=evaluate(self.get(h['left']),self.get(h['right']),h['claim'],cases)
         record={'proof':proof,'cases':cases}
@@ -220,24 +244,33 @@ class Store:
         obj=json.loads(r['body'])
         if digest(obj)!=r['sha']:raise ConceptError('evidência adulterada')
         return obj
-    def history(self,key):
-        with closing(self._db()) as db:rows=list(db.execute('SELECT body,sha FROM evidence WHERE hypothesis_id=? ORDER BY seq',(key,)))
+    @staticmethod
+    def _read_history(db,key):
+        rows=list(db.execute('SELECT body,sha FROM evidence WHERE hypothesis_id=? ORDER BY seq',(key,)))
         out=[]
         for r in rows:
             obj=json.loads(r['body'])
             if digest(obj)!=r['sha']:raise ConceptError('evidência adulterada')
             out.append(obj)
         return out
-    def status(self,key):
-        h=self.history(key)
+    def history(self,key):
+        with closing(self._db()) as db:return self._read_history(db,key)
+    @staticmethod
+    def _history_status(h):
         states={r['proof']['status'] for r in h}
         if 'refuted' in states and 'supported_on_cases' in states:return 'conflicting_evidence'
         return h[-1]['proof']['status'] if h else 'pending'
+    def status(self,key):return self._history_status(self.history(key))
     def export(self,key):
-        h=self.hypothesis(key);proof=self.latest(key)
-        if self.status(key)!='supported_on_cases':raise ConceptError('prova ausente ou refutação preservada; revisar em nova versão')
-        if not proof or proof['proof']['status']!='supported_on_cases':raise ConceptError('prova insuficiente para reutilização')
-        a,b=self.get(h['left']),self.get(h['right'])
-        if evaluate(a,b,h['claim'],proof['cases'])!=proof['proof']:raise ConceptError('prova não reproduzível')
-        obj={'schema':'arque.mapping.v1','hypothesis_id':key,'hypothesis':h,'concepts':[a,b],'evidence':proof,'scope':'candidate-for-review','promotion':False}
-        return {**obj,'sha256':digest(obj)}
+        # One consistent read snapshot for concepts, hypothesis and all proofs.
+        # No promise that a later refutation cannot arrive; export is a candidate.
+        with closing(self._db()) as db,db:
+            db.execute("BEGIN")
+            h=self._read_hypothesis(db,key);history=self._read_history(db,key)
+            if self._history_status(history)!='supported_on_cases':raise ConceptError('prova ausente ou refutação preservada; revisar em nova versão')
+            proof=history[-1]
+            a,b=self._read_concept(db,h['left']),self._read_concept(db,h['right'])
+            if digest(a)!=h["left_sha"] or digest(b)!=h["right_sha"]:raise ConceptError("Conceitos divergem da hipótese")
+            if evaluate(a,b,h['claim'],proof['cases'])!=proof['proof']:raise ConceptError('prova não reproduzível')
+            obj={'schema':'arque.mapping.v1','hypothesis_id':key,'hypothesis':h,'concepts':[a,b],'evidence':proof,'scope':'candidate-for-review','promotion':False}
+            return {**obj,'sha256':digest(obj)}
