@@ -2,8 +2,8 @@
 import json
 from pathlib import Path
 from PyQt6.QtWidgets import QWidget,QVBoxLayout,QHBoxLayout,QTabWidget,QLabel,QPushButton,QComboBox,QPlainTextEdit,QCheckBox,QFileDialog,QLineEdit,QTableWidget,QTableWidgetItem,QHeaderView
-from .core import ConceptError,HypothesisNotFound,rational
-from .translator import verify_mapping,translate,visual_mapping,validate_artifact,export_artifact,read_artifact,parse_json
+from .core import ConceptError,rational
+from .translator import verify_mapping,translate,visual_mapping,validate_artifact,export_artifact,read_artifact
 class TranslatorPanel(QWidget):
     def __init__(self,store):
         super().__init__();self.store=store;self.mapping=None;self.live_key=None;self.artifact=None;self.history=[]
@@ -49,13 +49,13 @@ class TranslatorPanel(QWidget):
         if path:
             p=Path(path)
             if p.is_symlink() or p.stat().st_size>65536:raise ConceptError('Arquivo local de até 64 KiB')
-            self.load_map(parse_json(p.read_text(encoding='utf-8-sig')),None)
+            self.load_map(json.loads(p.read_text(encoding='utf-8-sig')),None)
     def load_map(self,mapping,key):
         a,b,claim=verify_mapping(mapping)
         # A local hypothesis, if present, overrides a stale exported receipt.
         if key is None:
             try:self.store.hypothesis(mapping['hypothesis_id'])
-            except HypothesisNotFound:pass
+            except ConceptError:pass
             else:key=mapping['hypothesis_id']
         if key is not None and self.store.export(key)!=mapping:raise ConceptError('Mapa local não corresponde ao recibo vigente')
         self.mapping=mapping;self.live_key=key
@@ -66,17 +66,11 @@ class TranslatorPanel(QWidget):
         else:src.update(graph=a['representation'])
         self.input.setPlainText(json.dumps(src,ensure_ascii=False,indent=2));self.structural.setChecked(False);self.unmapped.setChecked(False);self.tabs.setCurrentIndex(1)
         self.status.setText('Mapa reproduzido. Confirme representação e limites antes de transformar.')
-    def check_mapping_live(self,mapping,key=None):
-        if key is None:
-            try:self.store.hypothesis(mapping['hypothesis_id'])
-            except HypothesisNotFound:return
-            key=mapping['hypothesis_id']
-        if self.store.export(key)!=mapping:raise ConceptError('Mapa local mudou/refutado; reabra uma revisão')
     def check_live(self):
-        self.check_mapping_live(self.mapping,self.live_key)
+        if self.live_key is not None and self.store.export(self.live_key)!=self.mapping:raise ConceptError('Mapa local mudou/refutado; reabra uma revisão')
     def run_translation(self):
         if not self.mapping:raise ConceptError('Selecione mapa validado')
-        self.check_live();source=parse_json(self.input.toPlainText());result=translate(self.mapping,source,self.unmapped.isChecked(),self.structural.isChecked());self.accept(result)
+        self.check_live();source=json.loads(self.input.toPlainText());result=translate(self.mapping,source,self.unmapped.isChecked(),self.structural.isChecked());self.accept(result)
     def visual(self):
         result=visual_mapping(self.event_count.text(),self.step_px.text());self.accept(result);self.tabs.setCurrentIndex(1)
     def accept(self,result):
@@ -89,12 +83,14 @@ class TranslatorPanel(QWidget):
         if self.artifact is None:raise ConceptError('Nenhum artefato validado')
         # Recheck current local hypothesis for the artefact itself, independently of current selection.
         if 'mapping' in self.artifact:
-            self.check_mapping_live(self.artifact['mapping'])
+            m=self.artifact['mapping'];key=m['hypothesis_id']
+            try:self.store.hypothesis(key)
+            except ConceptError:pass
+            else:
+                if self.store.export(key)!=m:raise ConceptError('Mapa local refutado ou alterado')
         validate_artifact(self.artifact)
         path,_=QFileDialog.getSaveFileName(self,'Exportar artefato','arque-translation.json','JSON (*.json)')
-        if path:
-            if 'mapping' in self.artifact:self.check_mapping_live(self.artifact['mapping'])
-            export_artifact(self.artifact,path);self.status.setText('Artefato novo exportado, sem sobrescrever origem.')
+        if path:export_artifact(self.artifact,path);self.status.setText('Artefato novo exportado, sem sobrescrever origem.')
     def reopen(self):
         path,_=QFileDialog.getOpenFileName(self,'Reabrir artefato','','JSON (*.json)')
         if path:

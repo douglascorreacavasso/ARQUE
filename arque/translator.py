@@ -5,18 +5,6 @@ from pathlib import Path
 from .core import ConceptError,concept,compare,evaluate,digest,canon,conversion_value,rational,normalize_graph,UNITS
 MAX_RECORD=65536
 SCHEMA='arque.translation.v1'
-def _pairs(pairs):
-    out={}
-    for k,v in pairs:
-        if k in out:raise ConceptError("Chave JSON duplicada")
-        out[k]=v
-    return out
-def _nonfinite(_):raise ConceptError("Numero nao finito")
-def parse_json(text):
-    import json
-    if not isinstance(text,str) or len(text.encode("utf-8"))>MAX_RECORD:raise ConceptError("JSON local de ate 64 KiB")
-    try:return json.loads(text,object_pairs_hook=_pairs,parse_constant=_nonfinite)
-    except (ValueError,TypeError,RecursionError) as e:raise ConceptError("JSON invalido ou ambiguo") from e
 def _bounded(value):
     try:
         if len(canon(value).encode('utf-8'))>MAX_RECORD:raise ConceptError('dados excedem 64 KiB')
@@ -99,13 +87,9 @@ def validate_artifact(artifact):
 def export_artifact(artifact,path):
     validate_artifact(artifact);p=Path(path)
     if p.suffix.lower()!='.json':raise ConceptError('JSON obrigatório')
-    data=canon(artifact).encode('utf-8')
-    if len(data)>MAX_RECORD:raise ConceptError('JSON local de ate 64 KiB')
-    with p.open('xb') as f:f.write(data)
+    with p.open('x',encoding='utf-8') as f:__import__('json').dump(artifact,f,ensure_ascii=False,indent=2)
 def read_artifact(path):
     import json
     p=Path(path)
     if not p.is_file() or p.is_symlink() or p.stat().st_size>MAX_RECORD:raise ConceptError('JSON local de até 64 KiB')
-    with p.open('rb') as f:data=f.read(MAX_RECORD+1)
-    if len(data)>MAX_RECORD:raise ConceptError('JSON local de ate 64 KiB')
-    raw=parse_json(data.decode('utf-8-sig'));validate_artifact(raw);return raw
+    raw=json.loads(p.read_text(encoding='utf-8-sig'));validate_artifact(raw);return raw

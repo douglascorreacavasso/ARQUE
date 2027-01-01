@@ -15,7 +15,6 @@ UNITS={'m':('length',Fraction(1),Fraction(0)),'cm':('length',Fraction(1,100),Fra
        'deltaK':('temperature-delta',Fraction(1),Fraction(0)),'deltaC':('temperature-delta',Fraction(1),Fraction(0)),
        'J':('energy',Fraction(1),Fraction(0)),'N*m':('torque',Fraction(1),Fraction(0))}
 class ConceptError(ValueError):pass
-class HypothesisNotFound(ConceptError):pass
 def canon(x):return json.dumps(x,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False)
 def digest(x):return hashlib.sha256(canon(x).encode('utf-8')).hexdigest()
 def str_field(x,label,limit=200):
@@ -198,7 +197,7 @@ class Store:
         return key
     def hypothesis(self,key):
         with closing(self._db()) as db:r=db.execute('SELECT * FROM hypotheses WHERE id=?',(key,)).fetchone()
-        if not r:raise HypothesisNotFound('hipótese não encontrada')
+        if not r:raise ConceptError('hipótese não encontrada')
         body=json.loads(r['claim'])
         if digest(body)!=r['sha']:raise ConceptError('hipótese adulterada')
         return body
